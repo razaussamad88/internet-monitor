@@ -71,6 +71,39 @@ _dns_servers: list[str] = []
 _dns_loaded_at = float("-inf")
 
 
+def _registry_dns_servers() -> list[str]:
+    """DNS servers from the TCP/IP interface registry keys (instant, works for SYSTEM at boot)."""
+    import winreg
+    found: list[str] = []
+    for stack in ("Tcpip", "Tcpip6"):
+        base = rf"SYSTEM\CurrentControlSet\Services\{stack}\Parameters\Interfaces"
+        try:
+            root = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base)
+        except OSError:
+            continue
+        with root:
+            for i in range(winreg.QueryInfoKey(root)[0]):
+                try:
+                    with winreg.OpenKey(root, winreg.EnumKey(root, i)) as iface:
+                        for value in ("NameServer", "DhcpNameServer"):
+                            try:
+                                found += str(winreg.QueryValueEx(iface, value)[0]).replace(",", " ").split()
+                            except OSError:
+                                pass
+                except OSError:
+                    continue
+    return found
+
+
+def _powershell_dns_servers() -> list[str]:
+    out = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+         "(Get-DnsClientServerAddress).ServerAddresses"],
+        capture_output=True, text=True, timeout=30, creationflags=NO_WINDOW,
+    ).stdout
+    return out.split()
+
+
 def get_dns_servers(max_age: float) -> list[str]:
     """IPv4/IPv6 DNS servers configured in Windows (ISP / router), re-read when older than max_age."""
     global _dns_servers, _dns_loaded_at
@@ -78,16 +111,11 @@ def get_dns_servers(max_age: float) -> list[str]:
     if time.monotonic() - _dns_loaded_at < (max_age if _dns_servers else min(max_age, 5)):
         return _dns_servers
     try:
-        out = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-             "(Get-DnsClientServerAddress).ServerAddresses | Sort-Object -Unique"],
-            capture_output=True, text=True, timeout=20, creationflags=NO_WINDOW,
-        ).stdout
-        # skip loopback, link-local and legacy site-local placeholders
-        _dns_servers = [
-            s for s in (line.strip() for line in out.splitlines())
-            if s and not s.startswith(("127.", "::1", "fe80", "fec0"))
-        ]
+        found = _registry_dns_servers() or _powershell_dns_servers()
+        # skip loopback, link-local and legacy site-local placeholders; keep order, drop duplicates
+        _dns_servers = sorted(
+            {s for s in found if not s.lower().startswith(("127.", "::1", "fe80", "fec0", "0.0.0.0"))}
+        )
     except (OSError, subprocess.SubprocessError) as exc:
         log.error("could not read DNS servers: %s", exc)
     _dns_loaded_at = time.monotonic()
@@ -341,6 +369,11 @@ def save_cursor(ts: float) -> None:
 
 def run_notifier(poll: float, remind: float) -> None:
     setup_logging(USER_DIR, "notifier.log")
+    # The task may start one notifier per logged-in session; allow only one per session.
+    mutex = ctypes.windll.kernel32.CreateMutexW(None, False, rf"Local\{APP_ID}")
+    if ctypes.windll.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+        log.info("notifier already running in this session; exiting")
+        return
     log.info("notifier started (remind every %ss while down)", remind)
     history, offset = read_new_events(0)
     last_event = history[-1] if history else None

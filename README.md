@@ -15,7 +15,7 @@ Repeated toasts replace the previous one in Action Center instead of piling up. 
 
 ### How "online" is decided
 
-No public IPs or company servers are hardcoded. Each check asks the DNS servers configured in Windows (your ISP's / router's, IPv4 and IPv6) to resolve a random non-existent `.com` name. The name can't be answered from cache, so a valid reply (found or "doesn't exist") proves that server reached the internet. No reply, a timeout or a server error is a failed check. Servers are asked in parallel; any success means online. The DNS server list is re-read every 60 s (and after a failed check), so VPN / Wi-Fi changes are picked up.
+No public IPs or company servers are hardcoded. Each check asks the DNS servers configured in Windows (your ISP's / router's, IPv4 and IPv6, read instantly from the TCP/IP registry keys, with a PowerShell fallback) to resolve a random non-existent `.com` name. The name can't be answered from cache, so a valid reply (found or "doesn't exist") proves that server reached the internet. No reply, a timeout or a server error is a failed check. Servers are asked in parallel; any success means online. The DNS server list is re-read every 60 s (and after a failed check), so VPN / Wi-Fi changes are picked up.
 
 ## Requirements
 
@@ -41,6 +41,8 @@ This registers both tasks and starts them immediately; they also start automatic
 
 Example: `.\install.ps1 -IntervalSeconds 10 -ReminderSeconds 30`
 
+`powershell -ExecutionPolicy Bypass -File .\install.ps1 -IntervalSeconds 10 -ReminderSeconds 30`
+
 Uninstall: `.\uninstall.ps1` (removes both tasks; data in `%ProgramData%\InternetMonitor` is left behind and can be deleted manually).
 
 ## Commands
@@ -53,6 +55,12 @@ python internet_monitor.py notify --remind 5
 ```
 
 Running `monitor` by hand in a console prints a line for every check and shows the toasts itself (no notifier needed). Don't run it together with the installed notifier or you'll get each toast twice, and don't run it while the installed service is running (it will refuse to start if it can't write to the shared data folder).
+
+## Troubleshooting
+
+- **No toasts after install:** toasts only appear in the Windows session the notifier runs in. The notifier task runs once per logged-in user (one instance per session), and `install.ps1` reports whether one is running in each active session. If you installed from a different (e.g. admin) account than the one you're using, log off and on once, or run `Start-ScheduledTask InternetMonitor-Notifier` from your own PowerShell. Check `%LOCALAPPDATA%\InternetMonitor\notifier.log` for `notifier started`.
+- **`python` says "requires elevation":** `python.exe` has "Run this program as an administrator" set in its compatibility properties. Clear it (right-click `python.exe` → Properties → Compatibility). The scheduled tasks use `pythonw.exe` and are not affected.
+- **Check the service:** `python internet_monitor.py status` shows recent events; `%ProgramData%\InternetMonitor\monitor.log` shows what the service is doing.
 
 ## Notes
 
